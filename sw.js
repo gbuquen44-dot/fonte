@@ -1,5 +1,5 @@
-const CACHE = 'fonte-fc63cb8c7610';
-const FILES = ["./","./assets/brain-uKmrqwFe.js","./assets/error-CJi2sQ9A.js","./assets/index-CdV41wDM.js","./assets/index-ulJBd7wr.css","./assets/inter-Dx4kXJAl.woff2","./assets/node.browser-CPJp0j3I.js","./assets/node.browser-jOSbFPTb.js","./assets/sora-DdqRvwsR.woff2","./icon-180.png","./icon-192.png","./icon-512.png","./index.html","./manifest.webmanifest"];
+const CACHE = 'fonte-868cdad7c744';
+const FILES = ["./","./assets/brain-ow2TDGhf.js","./assets/error-CJi2sQ9A.js","./assets/index-7VobVXtt.js","./assets/index-NkMKDsP0.css","./assets/inter-Dx4kXJAl.woff2","./assets/node.browser-CPJp0j3I.js","./assets/node.browser-Zc9tqOuE.js","./assets/sora-DdqRvwsR.woff2","./icon-180.png","./icon-192.png","./icon-512.png","./index.html","./manifest.webmanifest"];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
