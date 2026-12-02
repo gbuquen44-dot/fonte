@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlannedExercise, SessionLog } from './types';
-import { currentStep, doLater, doNow, flowSteps, leaveSuperset, logSet, pendingExercises, prefill, supersetWith } from './session';
+import { currentStep, doLater, doNow, flipSuperset, flowSteps, lastTime, leaveSuperset, logSet, pendingExercises, prefill, supersetWith } from './session';
 import { tonnage } from './lifting';
 import { buildSession } from './program';
 
@@ -117,5 +117,38 @@ describe('left and right loads', () => {
     const next = prefill(session([ex('curlIncline', 3)]), { ex: 0, set: 0 }, tm, [done]);
     expect(next).toMatchObject({ load: 12, left: 12, right: 14 });
     expect(next.hint).toContain('gauche 12, droite 14');
+  });
+});
+
+describe('reps per side and the aim of the day', () => {
+  const done = (x: SessionLog) => ({ ...x, status: 'done' as const, startedAt: 1, date: '2026-11-29' });
+
+  it('keeps the reps of each side, the weaker one as the reps', () => {
+    const s = logSet(session([ex('extUni')]), { ex: 0, set: 0 }, { load: 15, reps: 0, repsLeft: 9, repsRight: 8 }, 1);
+    expect(s.sets[0]).toMatchObject({ load: 15, reps: 8, repsLeft: 9, repsRight: 8, failed: false });
+  });
+
+  it('aims one more rep on each side than last time', () => {
+    const past = done(logSet(session([ex('extUni')]), { ex: 0, set: 0 }, { load: 15, reps: 0, repsLeft: 9, repsRight: 8 }, 1));
+    const next = prefill(session([ex('extUni')]), { ex: 0, set: 0 }, tm, [past]);
+    expect(next).toMatchObject({ load: 15, repsLeft: 10, repsRight: 9 });
+  });
+
+  it('adds load when reps were left in the tank last time', () => {
+    const past = done(logSet(session([ex('pecFly')]), { ex: 0, set: 0 }, { load: 50, reps: 10, rpe: 6 }, 1));
+    const next = prefill(session([ex('pecFly')]), { ex: 0, set: 0 }, tm, [past]);
+    expect(next.load).toBeGreaterThan(50);
+    expect(next.hint).toContain('Il t\'en restait 4');
+  });
+
+  it('shows the last session of an exercise, set by set', () => {
+    let past = logSet(session([ex('pecFly', 3)]), { ex: 0, set: 0 }, { load: 50, reps: 8 }, 1);
+    past = logSet(past, { ex: 0, set: 1 }, { load: 50, reps: 7 }, 2);
+    expect(lastTime('pecFly', [done(past)])).toMatchObject({ date: '2026-11-29', sets: [{ reps: 8 }, { reps: 7 }] });
+  });
+
+  it('flips the order of a superset', () => {
+    const s = flipSuperset(session([ex('A', 2, 'a'), ex('B', 2, 'a'), ex('C')]), 1, 1);
+    expect(order(s)).toBe('B A C');
   });
 });

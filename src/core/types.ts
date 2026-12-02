@@ -108,7 +108,11 @@ export interface LoggedSet {
   /** One-arm or one-leg work, when each side has its own load. */
   left?: number;
   right?: number;
+  /** The weaker side's reps, like the load. */
   reps: number;
+  /** One-arm or one-leg work, when each side did its own reps. */
+  repsLeft?: number;
+  repsRight?: number;
   rpe?: number;
   failed?: boolean;
   at: number;

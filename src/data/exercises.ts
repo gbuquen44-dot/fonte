@@ -33,7 +33,7 @@ const list: ExerciseDef[] = [
   { id: 'tirageNeutre', name: 'Tirage vertical neutre', kind: 'cable', muscles: { dos: 1, biceps: 0.5, traps: 0.5 }, step: 2.5, rest: 105 },
   { id: 'tirageHNeutre', name: 'Tirage horizontal neutre', kind: 'cable', muscles: { dos: 1, biceps: 0.5, deltPost: 0.5, traps: 0.5 }, step: 2.5, rest: 105 },
   { id: 'tirageHUni', name: 'Tirage horizontal unilatéral, avec banc', kind: 'cable', muscles: { dos: 1, biceps: 0.5, deltPost: 0.5, traps: 0.5 }, step: 2.5, rest: 105 },
-  { id: 'tirageHaut', name: 'Pullover unilatéral poulie haute', kind: 'cable', muscles: { dos: 1, biceps: 0.5 }, step: 2.5, rest: 90 },
+  { id: 'tirageHaut', name: 'Tirage horizontal unilatéral poulie haute, avec banc', kind: 'cable', muscles: { dos: 1, biceps: 0.5 }, step: 2.5, rest: 90 },
   { id: 'facePull', name: 'Face pull', kind: 'cable', muscles: { deltPost: 1, traps: 0.5 }, step: 2.5, rest: 75 },
   { id: 'extCorde', name: 'Extension triceps à la corde', kind: 'cable', muscles: { triceps: 1 }, step: 2.5, rest: 75 },
   { id: 'extOverhead', name: 'Extension triceps au-dessus de la tête', kind: 'cable', muscles: { triceps: 1 }, step: 2.5, rest: 90 },

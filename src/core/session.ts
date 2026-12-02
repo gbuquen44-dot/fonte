@@ -87,6 +87,8 @@ export interface Prefill {
   /** Set when he last logged this exercise side by side. */
   left?: number;
   right?: number;
+  repsLeft?: number;
+  repsRight?: number;
 }
 
 /** Carries the left and right loads of the set a prefill comes from, moved by the same step. */
@@ -94,6 +96,39 @@ function withSides(p: Prefill, from?: LoggedSet): Prefill {
   if (from?.left === undefined || from.right === undefined) return p;
   const d = p.load - from.load;
   return { ...p, left: +(from.left + d).toFixed(2), right: +(from.right + d).toFixed(2) };
+}
+
+/** The sets of the last session that had this exercise, in order, and when it was. */
+export function lastTime(exId: string, history: SessionLog[]): { sets: LoggedSet[]; date?: string } {
+  const accOnly = !!liftOf(exId);
+  const sorted = [...history].sort((a, b) => b.startedAt - a.startedAt);
+  for (const h of sorted) {
+    const sets = h.sets.filter((x) => x.exId === exId && x.type !== 'ramp' && (!accOnly || x.type === 'acc' || x.type === 'top' || x.type === 'work'));
+    if (sets.length) return { sets, date: h.date };
+  }
+  return { sets: [] };
+}
+
+/** Today's aim for set i of an accessory, from the same set last time: one more rep, or more load once the top of the range is reached or reps were left in the tank. */
+export function targetFor(last: LoggedSet[], i: number, ps: PlannedSet, step: number): Prefill {
+  const ok = last.filter((x) => !x.failed);
+  const top = ps.max ? Infinity : ps.repsMax ?? ps.reps;
+  const allTop = ok.length >= 2 && ok.every((x) => x.reps >= top);
+  if (allTop && top > ps.reps) {
+    return withSides({ load: ok[0].load + step, reps: ps.reps, hint: `${top} reps partout la dernière fois : +${kgText(step)} kg.` }, ok[0]);
+  }
+  const same = ok[Math.min(i, ok.length - 1)];
+  if (!same) return { load: 0, reps: ps.reps };
+  const easy = same.rpe !== undefined && same.rpe <= 7 && !ps.max && same.reps >= ps.reps;
+  if (easy) {
+    const left = Math.round(10 - (same.rpe as number));
+    const t = withSides({ load: same.load + step, reps: Math.min(same.reps, top), hint: `Il t'en restait ${left >= 5 ? '5 ou plus' : left} la dernière fois : +${kgText(step)} kg.` }, same);
+    return same.repsLeft !== undefined && same.repsRight !== undefined ? { ...t, repsLeft: Math.min(same.repsLeft, top), repsRight: Math.min(same.repsRight, top) } : t;
+  }
+  const goal = Math.min(same.reps + 1, top);
+  const was = same.left !== undefined && same.right !== undefined ? `gauche ${kgText(same.left)}, droite ${kgText(same.right)} kg` : `${kgText(same.load)} kg`;
+  const t = withSides({ load: same.load, reps: goal, hint: goal > same.reps ? `La dernière fois : ${same.reps} reps. Vise ${goal}.` : `La dernière fois : ${was} × ${same.reps}.` }, same);
+  return same.repsLeft !== undefined && same.repsRight !== undefined ? { ...t, repsLeft: Math.min(same.repsLeft + 1, top), repsRight: Math.min(same.repsRight + 1, top) } : t;
 }
 
 const START_LOAD: Record<EquipKind, number> = { barbell: 40, smith: 40, machine: 30, cable: 20, dumbbell: 12, bodyweight: 0 };
@@ -145,9 +180,13 @@ export function prefill(s: SessionLog, st: Step, tm: Record<LiftKey, number>, hi
   const lift = liftOf(ex.exId);
   const last = lastSetsOf(ex.exId, history, !!lift);
   const top = ps.max ? Infinity : ps.repsMax ?? ps.reps;
+  const stepKg = def?.step ?? 2.5;
   if (here.length) {
     const prev = here[here.length - 1];
-    return withSides({ load: prev.load, reps: Math.min(prev.reps || ps.reps, top) }, prev);
+    const aim = last.length ? targetFor(last, st.set, ps, stepKg) : null;
+    if (aim && aim.load === prev.load) return withSides({ ...aim, hint: undefined }, prev);
+    const t = withSides({ load: prev.load, reps: Math.min(prev.reps || ps.reps, top) }, prev);
+    return prev.repsLeft !== undefined && prev.repsRight !== undefined ? { ...t, repsLeft: prev.repsLeft, repsRight: prev.repsRight } : t;
   }
   if (!last.length && lift && tm[lift]) {
     const pct = pctForRepsToFailure(ps.reps + 10 - (ps.rpe ?? 9));
@@ -163,15 +202,7 @@ export function prefill(s: SessionLog, st: Step, tm: Record<LiftKey, number>, hi
     };
   }
 
-  const step = def?.step ?? 2.5;
-  const allTop = last.every((x) => x.reps >= top);
-  if (allTop && last.length >= 2 && top > ps.reps) {
-    return withSides({ load: last[0].load + step, reps: ps.reps, hint: `${top} reps partout la dernière fois : +${kgText(step)} kg.` }, last[0]);
-  }
-  const same = last[Math.min(st.set, last.length - 1)];
-  const goal = Math.min(same.reps + 1, top);
-  const was = same.left !== undefined && same.right !== undefined ? `gauche ${kgText(same.left)}, droite ${kgText(same.right)} kg` : `${kgText(same.load)} kg`;
-  return withSides({ load: same.load, reps: goal, hint: goal > same.reps ? `La dernière fois : ${same.reps} reps. Vise ${goal}.` : `La dernière fois : ${was} × ${same.reps}.` }, same);
+  return targetFor(last, st.set, ps, stepKg);
 }
 
 /** The back-off sets of the strength format, as a share of the heavy set. */
@@ -240,21 +271,24 @@ export const needsEffort = (p: PlannedSet, lift: boolean) => !!p.ref || p.type =
 export function logSet(
   s: SessionLog,
   st: Step,
-  entry: { load: number; reps: number; rpe?: number; failed?: boolean; left?: number; right?: number },
+  entry: { load: number; reps: number; rpe?: number; failed?: boolean; left?: number; right?: number; repsLeft?: number; repsRight?: number },
   now: number,
 ): SessionLog {
   const ex = s.plan[st.ex];
   const ps = ex.sets[st.set];
   const sides = entry.left !== undefined && entry.right !== undefined;
+  const sideReps = entry.repsLeft !== undefined && entry.repsRight !== undefined;
+  const reps = sideReps ? Math.min(entry.repsLeft as number, entry.repsRight as number) : entry.reps;
   const row: LoggedSet = {
     plannedId: ps.id,
     exId: ex.exId,
     type: ps.type,
     load: sides ? Math.min(entry.left as number, entry.right as number) : entry.load,
     ...(sides ? { left: entry.left, right: entry.right } : {}),
-    reps: entry.reps,
+    reps,
+    ...(sideReps ? { repsLeft: entry.repsLeft, repsRight: entry.repsRight } : {}),
     rpe: entry.rpe,
-    failed: entry.failed || entry.reps === 0,
+    failed: entry.failed || reps === 0,
     at: now,
   };
   const sets = s.sets.filter((x) => x.plannedId !== ps.id).concat(row);
@@ -366,6 +400,16 @@ export function supersetWith(s: SessionLog, a: number, b: number, now: number): 
   plan[at].group = group;
   plan.splice(end + 1, 0, { ...item, group });
   return { ...s, plan: normalizeGroups(plan), updatedAt: now };
+}
+
+/** Swaps the order of the exercises inside the superset exercise i belongs to. */
+export function flipSuperset(s: SessionLog, i: number, now: number): SessionLog {
+  const [a, b] = blockOf(s.plan, i);
+  if (b === a) return s;
+  const plan = [...s.plan];
+  const block = plan.slice(a, b + 1).reverse();
+  plan.splice(a, block.length, ...block);
+  return { ...s, plan, updatedAt: now };
 }
 
 /** Takes exercise i out of its superset; it runs right after the others. */

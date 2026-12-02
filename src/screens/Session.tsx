@@ -10,10 +10,11 @@ import {
   doNow,
   durationMin,
   finishSession,
+  flipSuperset,
+  lastTime,
   isDone,
   leaveSuperset,
   logSet,
-  needsEffort,
   peekNext,
   pendingExercises,
   pickScheme,
@@ -32,6 +33,7 @@ import {
 import { detectPRs, e1rm, LIFT_LABEL, platesPerSide, tonnage } from '../core/lifting';
 import { effortText, plural, repsText, SET_LABEL } from '../core/labels';
 import { CUES, EXERCISES, REPLACEMENTS } from '../data/exercises';
+import { pickable } from '../core/edit';
 import { Choice, int, Keypad, kg, MultiChoice, Sheet, SheetHead } from '../ui/controls';
 import { IconArrowRight, IconCheck, IconClose, IconDown, IconLink, IconList, IconMore, IconPlus, IconSkip, IconSwap, IconUndo } from '../ui/icons';
 import { loadValues, rowHeight, Wheel } from '../ui/Wheel';
@@ -44,7 +46,24 @@ const repsFormat = (n: number) => String(n);
 /** One-arm and one-leg work: dumbbells, and cables or machines done one side at a time. */
 const sidedKind = (kind: EquipKind, name: string) => kind === 'dumbbell' || ((kind === 'cable' || kind === 'machine') && /unilat/i.test(name));
 
-type Entry = { load: number; reps: number; rpe?: number; left?: number; right?: number };
+type Entry = { load: number; reps: number; rpe?: number; left?: number; right?: number; repsLeft?: number; repsRight?: number };
+type MenuView = 'main' | 'swap' | 'abandon' | 'now' | 'superset';
+
+/** "8" or "8 / 7" (left first) when each side did its own reps. */
+const repsOf = (x: { reps: number; repsLeft?: number; repsRight?: number }) => (x.repsLeft !== undefined && x.repsRight !== undefined ? `${x.repsLeft} / ${x.repsRight}` : String(x.reps));
+const shortDate = (d?: string) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}` : '');
+const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+/** "il en restait 2", "échec", or nothing. */
+const leftText = (rpe?: number) => (rpe === undefined ? '' : rpe >= 10 ? 'échec' : `reste ${Math.min(5, Math.round(10 - rpe))}${10 - rpe >= 5 ? '+' : ''}`);
+
+/** "12/11 · 50 kg × 8, 8, 7": the last time he did an exercise. */
+function lastSummary(exId: string, history: SessionLog[]): string {
+  const { sets, date } = lastTime(exId, history);
+  if (!sets.length) return 'Jamais fait';
+  const loads = [...new Set(sets.map((x) => loadOf(x)))];
+  const reps = sets.map(repsOf).join(', ');
+  return `${shortDate(date)} · ${loads.length === 1 ? `${loads[0]} kg × ${reps}` : sets.map((x) => `${loadOf(x)}×${repsOf(x)}`).join(', ')}`;
+}
 
 /** "14 × 10", or "12 / 14 × 10" with a load per side (left first). */
 const loadOf = (x: { load: number; left?: number; right?: number }) => (x.left !== undefined && x.right !== undefined ? `${kg(x.left)} / ${kg(x.right)}` : kg(x.load));
@@ -106,7 +125,7 @@ function Running({ s, onClose }: { s: SessionLog; onClose(): void }) {
   const profile = data.profile!;
   const history = useMemo(() => doneSessions(data), [data.sessions]);
   const [editing, setEditing] = useState<Step | null>(null);
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<MenuView | null>(null);
   const [overview, setOverview] = useState(false);
   const [ending, setEnding] = useState(() => isStale(s));
   const [note, setNote] = useState<Note>({});
@@ -183,7 +202,7 @@ function Running({ s, onClose }: { s: SessionLog; onClose(): void }) {
         <button type="button" className="round" onClick={() => setOverview(true)} aria-label="Voir toute la séance">
           <IconList size={20} />
         </button>
-        <button type="button" className="round" onClick={() => setMenu(true)} aria-label="Options de la séance">
+        <button type="button" className="round" onClick={() => setMenu('main')} aria-label="Options de la séance">
           <IconMore size={20} />
         </button>
       </header>
@@ -227,13 +246,13 @@ function Running({ s, onClose }: { s: SessionLog; onClose(): void }) {
             ) : null}
           </div>
           {active ? (
-            <SetCard key={s.plan[active.ex].sets[active.set].id + (editing ? '-e' : '')} s={s} st={active} editing={!!editing} tm={profile.tm} history={history} flash={flash} onValidate={validate} onCancelEdit={() => setEditing(null)} onEdit={setEditing} />
+            <SetCard key={s.plan[active.ex].sets[active.set].id + (editing ? '-e' : '')} s={s} st={active} editing={!!editing} tm={profile.tm} history={history} flash={flash} onValidate={validate} onCancelEdit={() => setEditing(null)} onEdit={setEditing} onMenu={setMenu} />
           ) : null}
         </>
       )}
 
-      <Sheet open={menu} onClose={() => setMenu(false)} label="Options de la séance">
-        <SessionMenu s={s} step={active} onClose={() => setMenu(false)} onEnd={() => { setMenu(false); setEditing(null); setEnding(true); }} onAbandon={() => { deleteSession(s.id); onClose(); }} />
+      <Sheet open={!!menu} onClose={() => setMenu(null)} label="Options de la séance">
+        {menu ? <SessionMenu key={menu} start={menu} s={s} step={active} history={history} onClose={() => setMenu(null)} onEnd={() => { setMenu(null); setEditing(null); setEnding(true); }} onAbandon={() => { deleteSession(s.id); onClose(); }} /> : null}
       </Sheet>
       <Sheet open={overview} onClose={() => setOverview(false)} label="Toute la séance" full>
         <SheetHead title={s.title} onClose={() => setOverview(false)} />
@@ -334,6 +353,7 @@ function SetCard({
   onValidate,
   onCancelEdit,
   onEdit,
+  onMenu,
 }: {
   s: SessionLog;
   st: Step;
@@ -344,6 +364,7 @@ function SetCard({
   onValidate(st: Step, e: Entry): void;
   onCancelEdit(): void;
   onEdit(st: Step): void;
+  onMenu(v: MenuView): void;
 }) {
   const ex = s.plan[st.ex];
   const p = ex.sets[st.set];
@@ -352,21 +373,26 @@ function SetCard({
   const init = useMemo(() => prefill(s, st, tm, history), [p.id, s.adjust[ex.exId]]);
   const [load, setLoad] = useState(logged?.load ?? init.load);
   const [reps, setReps] = useState(logged?.reps ?? init.reps);
-  const [rpe, setRpe] = useState<number | undefined>(logged?.rpe ?? p.rpe);
-  const [pad, setPad] = useState<'load' | 'left' | 'right' | 'reps' | null>(null);
+  const [rpe, setRpe] = useState<number | undefined>(logged?.rpe ?? (p.rpe === 10 ? 10 : undefined));
+  const [pad, setPad] = useState<'load' | 'left' | 'right' | 'reps' | 'repsL' | 'repsR' | null>(null);
+  const [repsL, setRepsL] = useState(logged?.repsLeft ?? init.repsLeft ?? logged?.reps ?? init.reps);
+  const [repsR, setRepsR] = useState(logged?.repsRight ?? init.repsRight ?? logged?.reps ?? init.reps);
   const kind = def?.kind ?? 'machine';
   const step = def?.step ?? 2.5;
-  const canSides = sidedKind(kind, def?.name ?? '') || init.right !== undefined || logged?.right !== undefined;
-  const [sides, setSides] = useState(canSides && (logged ? logged.right !== undefined : init.right !== undefined));
+  const oneSide = /unilat/i.test(`${def?.name ?? ''} ${ex.note ?? ''}`);
+  const canSides = oneSide || sidedKind(kind, def?.name ?? '') || init.right !== undefined || logged?.right !== undefined || logged?.repsLeft !== undefined;
+  const [sides, setSides] = useState(
+    canSides && (logged ? logged.right !== undefined || logged.repsLeft !== undefined : init.right !== undefined || init.repsLeft !== undefined || oneSide),
+  );
+  const [split, setSplit] = useState(logged ? logged.left !== undefined && logged.left !== logged.right : init.left !== undefined && init.left !== init.right);
   const [left, setLeft] = useState(logged?.left ?? init.left ?? load);
   const [right, setRight] = useState(logged?.right ?? init.right ?? load);
   const offOf = (v: number) => (Math.abs(v / step - Math.round(v / step)) > 1e-6 || v > MAX_LOAD[kind] ? v : 0);
   const grid = useMemo(() => loadValues(step, MAX_LOAD[kind], offOf(load)), [step, kind, offOf(load)]);
   const gridL = useMemo(() => loadValues(step, MAX_LOAD[kind], offOf(left)), [step, kind, offOf(left)]);
   const gridR = useMemo(() => loadValues(step, MAX_LOAD[kind], offOf(right)), [step, kind, offOf(right)]);
-  const row = useMemo(rowHeight, []);
-  const lift = !!def?.lift;
-  const effort = needsEffort(p, lift);
+  const row = useMemo(() => (window.innerHeight < 900 ? Math.min(rowHeight(), 30) : 36), []);
+  const effort = p.type !== 'ramp';
 
   useEffect(() => {
     if (logged) return;
@@ -376,18 +402,33 @@ function SetCard({
   }, [init.load]);
 
   const toggleSides = () => {
-    if (sides) setLoad(Math.min(left, right));
+    if (!sides) {
+      setRepsL(reps);
+      setRepsR(reps);
+    } else setReps(Math.min(repsL, repsR));
+    setSides(!sides);
+  };
+  const toggleSplit = () => {
+    if (split) setLoad(Math.min(left, right));
     else {
       setLeft(load);
       setRight(load);
     }
-    setSides(!sides);
+    setSplit(!split);
   };
+  const entry = (): Entry => {
+    const r = effort ? rpe : undefined;
+    if (!sides) return { load, reps, rpe: r };
+    const both = { reps: Math.min(repsL, repsR), repsLeft: repsL, repsRight: repsR, rpe: r };
+    return split ? { load: Math.min(left, right), left, right, ...both } : { load, ...both };
+  };
+  const aimReps = sides ? `${init.repsLeft ?? init.reps} / ${init.repsRight ?? init.reps}` : String(init.reps);
+  const aimLoad = init.left !== undefined && init.right !== undefined && init.left !== init.right ? `${kg(init.left)} / ${kg(init.right)}` : kg(init.load);
 
   const body = kind === 'bodyweight';
   const plates = kind === 'barbell' && load >= 20 ? platesPerSide(load) : null;
   const typeLabel = SET_LABEL[p.type];
-  const target = p.max ? 'le max de reps' : `${repsText(p.reps, p.repsMax)} ${plural(p.repsMax ?? p.reps, 'rep')}`;
+  const range = p.max ? 'max de reps' : `${repsText(p.reps, p.repsMax)} ${plural(p.repsMax ?? p.reps, 'rep')}`;
   const others = ex.sets.length;
 
   return (
@@ -402,9 +443,16 @@ function SetCard({
           </p>
         </div>
         {canSides ? (
-          <button type="button" className={`side-chip${sides ? ' on' : ''}`} aria-pressed={sides} onClick={toggleSides}>
-            Gauche ≠ droite
-          </button>
+          <div className="side-chips">
+            <button type="button" className={`side-chip${sides ? ' on' : ''}`} aria-pressed={sides} onClick={toggleSides}>
+              Gauche / droite
+            </button>
+            {sides ? (
+              <button type="button" className={`side-chip${split ? ' on' : ''}`} aria-pressed={split} onClick={toggleSplit}>
+                Poids ≠
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {editing ? (
           <button type="button" className="round" onClick={onCancelEdit} aria-label="Annuler la modification">
@@ -429,37 +477,48 @@ function SetCard({
         </div>
       ) : null}
 
-      <ol className="setdots" aria-label="Séries de l'exercice">
-        {ex.sets.map((x, i) => {
-          const log = s.sets.find((y) => y.plannedId === x.id);
-          const state = i === st.set ? 'now' : log ? (log.failed ? 'failed' : 'done') : s.skipped.includes(x.id) ? 'skip' : 'todo';
-          return (
-            <li key={x.id}>
-              <button type="button" data-state={state} disabled={!log || i === st.set} onClick={() => onEdit({ ex: st.ex, set: i })}>
-                {log ? (
-                  <span className="num">
-                    {body && !log.load ? '' : `${loadOf(log)}×`}
-                    {log.reps}
-                  </span>
-                ) : (
-                  <i />
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ol>
+      {!editing ? (
+        <div className="s-quick">
+          <button type="button" onClick={() => onMenu('swap')}>
+            <IconSwap size={16} /> Changer d'exo
+          </button>
+          <button type="button" onClick={() => onMenu('superset')}>
+            <IconLink size={16} /> Superset
+          </button>
+          <button type="button" onClick={() => onMenu('now')}>
+            <IconArrowRight size={16} /> Inverser
+          </button>
+        </div>
+      ) : null}
+
+      <PlanTable s={s} st={st} tm={tm} history={history} onEdit={onEdit} />
 
       <p className="setcard-goal">
-        Objectif <b className="num">{target}</b>
-        {p.rpe !== undefined ? <span> · {effortText(p.rpe)}</span> : null}
+        {p.max ? (
+          <>
+            Vise <b className="num">le max de reps</b>
+          </>
+        ) : (
+          <>
+            Vise <b className="num">{body && !init.load ? `${aimReps} reps` : `${aimLoad} kg × ${aimReps}`}</b>
+            <span> · {range}</span>
+          </>
+        )}
+        {p.rpe !== undefined && (p.rpe >= 10 || p.rpe < 9) ? <span> · {effortText(p.rpe)}</span> : null}
       </p>
 
-      {sides ? (
+      {sides && split ? (
+        <div className="wheels four">
+          <Wheel label="Kg G" values={gridL} value={left} onChange={setLeft} format={kg} onEdit={() => setPad('left')} row={row} />
+          <Wheel label="Kg D" values={gridR} value={right} onChange={setRight} format={kg} onEdit={() => setPad('right')} row={row} />
+          <Wheel label="Reps G" values={REPS} value={repsL} onChange={setRepsL} format={repsFormat} onEdit={() => setPad('repsL')} row={row} />
+          <Wheel label="Reps D" values={REPS} value={repsR} onChange={setRepsR} format={repsFormat} onEdit={() => setPad('repsR')} row={row} />
+        </div>
+      ) : sides ? (
         <div className="wheels three">
-          <Wheel label="Gauche" values={gridL} value={left} onChange={setLeft} format={kg} onEdit={() => setPad('left')} row={row} />
-          <Wheel label="Droite" values={gridR} value={right} onChange={setRight} format={kg} onEdit={() => setPad('right')} row={row} />
-          <Wheel label="Reps" values={REPS} value={reps} onChange={setReps} format={repsFormat} onEdit={() => setPad('reps')} row={row} />
+          <Wheel label={body ? 'Lest (kg)' : 'Kilos'} values={grid} value={load} onChange={setLoad} format={kg} onEdit={() => setPad('load')} row={row} />
+          <Wheel label="Reps gauche" values={REPS} value={repsL} onChange={setRepsL} format={repsFormat} onEdit={() => setPad('repsL')} row={row} />
+          <Wheel label="Reps droite" values={REPS} value={repsR} onChange={setRepsR} format={repsFormat} onEdit={() => setPad('repsR')} row={row} />
         </div>
       ) : (
         <div className="wheels">
@@ -471,14 +530,14 @@ function SetCard({
       {plates && plates.plates.length ? <p className="setcard-plates num">Par côté : {plates.plates.map(kg).join(' + ')}</p> : plates ? <p className="setcard-plates">Barre seule</p> : null}
 
       {effort ? (
-        <div className="effort" role="radiogroup" aria-label="Reps en réserve">
-          <span>Reps en réserve</span>
+        <div className="effort" role="radiogroup" aria-label="Reps qu'il te restait">
+          <span>Il t'en restait</span>
           <div>
             {LEFT.map((n) => {
               const on = rpe !== undefined && Math.min(5, Math.round(10 - rpe)) === n;
               return (
-                <button key={n} type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => setRpe(10 - n)}>
-                  {n === 5 ? '5+' : n}
+                <button key={n} type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => setRpe(on ? undefined : 10 - n)}>
+                  {n === 0 ? 'Échec' : n === 5 ? '5+' : n}
                 </button>
               );
             })}
@@ -486,21 +545,23 @@ function SetCard({
         </div>
       ) : null}
 
-      <button key={flash} type="button" className={`btn primary big${flash ? ' pulse' : ''}`} onClick={() => onValidate(st, sides ? { load: Math.min(left, right), left, right, reps, rpe: effort ? rpe : undefined } : { load, reps, rpe: effort ? rpe : undefined })}>
-        <IconCheck size={22} /> {editing ? 'Enregistrer' : reps === 0 ? 'Série ratée' : 'Série faite'}
+      <button key={flash} type="button" className={`btn primary big${flash ? ' pulse' : ''}`} onClick={() => onValidate(st, entry())}>
+        <IconCheck size={22} /> {editing ? 'Enregistrer' : entry().reps === 0 ? 'Série ratée' : 'Série faite'}
       </button>
 
       {pad ? (
         <Keypad
-          title={pad === 'reps' ? 'Répétitions' : pad === 'left' ? 'Côté gauche' : pad === 'right' ? 'Côté droit' : (def?.name ?? 'Charge')}
-          unit={pad === 'reps' ? 'reps' : 'kg'}
-          decimals={pad !== 'reps'}
-          initial={pad === 'reps' ? reps : pad === 'left' ? left : pad === 'right' ? right : load}
+          title={pad === 'reps' ? 'Répétitions' : pad === 'repsL' ? 'Reps à gauche' : pad === 'repsR' ? 'Reps à droite' : pad === 'left' ? 'Côté gauche' : pad === 'right' ? 'Côté droit' : (def?.name ?? 'Charge')}
+          unit={pad === 'reps' || pad === 'repsL' || pad === 'repsR' ? 'reps' : 'kg'}
+          decimals={pad !== 'reps' && pad !== 'repsL' && pad !== 'repsR'}
+          initial={pad === 'reps' ? reps : pad === 'repsL' ? repsL : pad === 'repsR' ? repsR : pad === 'left' ? left : pad === 'right' ? right : load}
           onCancel={() => setPad(null)}
           onDone={(n) => {
             if (pad === 'load') setLoad(n);
             else if (pad === 'left') setLeft(n);
             else if (pad === 'right') setRight(n);
+            else if (pad === 'repsL') setRepsL(Math.min(30, Math.round(n)));
+            else if (pad === 'repsR') setRepsR(Math.min(30, Math.round(n)));
             else setReps(Math.min(30, Math.round(n)));
             setPad(null);
           }}
@@ -510,7 +571,84 @@ function SetCard({
   );
 }
 
+const p0Label = (p: PlannedSet) => (p.type === 'top' ? 'lourde' : 'vise');
+
+/** Each set of the exercise: what he did last time, and what he aims for today, or did. */
+function PlanTable({ s, st, tm, history, onEdit }: { s: SessionLog; st: Step; tm: Record<LiftKey, number>; history: SessionLog[]; onEdit(st: Step): void }) {
+  const ex = s.plan[st.ex];
+  const last = useMemo(() => lastTime(ex.exId, history), [ex.exId, history]);
+  const aims = useMemo(() => ex.sets.map((_, i) => prefill(s, { ex: st.ex, set: i }, tm, history)), [s.sets, ex, s.adjust[ex.exId], history]);
+  const body = EXERCISES[ex.exId]?.kind === 'bodyweight';
+  const cell = (x: { load: number; reps: number; left?: number; right?: number; repsLeft?: number; repsRight?: number }) => (
+    <>
+      <b className="num">{repsOf(x)}</b>
+      <small className="num">{body && !x.load ? 'reps' : `${loadOf(x)} kg`}</small>
+    </>
+  );
+  const cols = { gridTemplateColumns: `46px repeat(${ex.sets.length}, minmax(0, 1fr))` };
+  return (
+    <div className="ptable">
+      <div className="pt-row pt-last" style={cols}>
+        <p className="pt-label">
+          Avant
+          <small>{last.sets.length ? shortDate(last.date) : 'jamais'}</small>
+        </p>
+        {ex.sets.map((p, i) => {
+          const x = last.sets[i];
+          return (
+            <span key={p.id} data-now={i === st.set ? 'true' : undefined}>
+              {x ? (
+                <>
+                  {cell(x)}
+                  {x.rpe !== undefined ? <em>{leftText(x.rpe)}</em> : null}
+                </>
+              ) : (
+                <small>—</small>
+              )}
+            </span>
+          );
+        })}
+      </div>
+      <div className="pt-row pt-today" style={cols}>
+        <p className="pt-label">
+          Auj.
+          <small>{p0Label(ex.sets[st.set])}</small>
+        </p>
+        {ex.sets.map((p, i) => {
+          const log = s.sets.find((y) => y.plannedId === p.id);
+          const skipped = s.skipped.includes(p.id);
+          const state = log ? (log.failed ? 'failed' : 'done') : i === st.set ? 'now' : skipped ? 'skip' : 'todo';
+          return (
+            <button key={p.id} type="button" data-state={state} disabled={!log || i === st.set} onClick={() => onEdit({ ex: st.ex, set: i })} aria-label={log ? `Modifier la série ${i + 1}` : `Objectif série ${i + 1}`}>
+              {log ? (
+                <>
+                  {cell(log)}
+                  {log.rpe !== undefined ? <em>{leftText(log.rpe)}</em> : null}
+                </>
+              ) : skipped ? (
+                <small>passée</small>
+              ) : p.max ? (
+                <>
+                  <b>max</b>
+                  <small className="num">{aims[i].load ? `${kg(aims[i].load)} kg` : 'reps'}</small>
+                </>
+              ) : (
+                cell({ ...aims[i], reps: aims[i].reps })
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function Overview({ s, current, onEdit }: { s: SessionLog; current?: number; onEdit(st: Step): void }) {
+  /** Time from the set before to this one: his real rest, plus the set itself. */
+  const gaps = useMemo(() => {
+    const byTime = [...s.sets].sort((a, b) => a.at - b.at);
+    return new Map(byTime.map((x, i) => [x.plannedId, i ? x.at - byTime[i - 1].at : 0]));
+  }, [s.sets]);
   return (
     <div className="overview">
       {s.plan.map((e, i) => (
@@ -527,7 +665,11 @@ function Overview({ s, current, onEdit }: { s: SessionLog; current?: number; onE
                 <li key={p.id}>
                   <button type="button" disabled={!log} onClick={() => onEdit({ ex: i, set: j })}>
                     <span>{SET_LABEL[p.type] || `Série ${j + 1}`}</span>
-                    <span className="num">{log ? (log.load || log.right ? `${loadOf(log)} kg × ${log.reps}` : `${log.reps} ${plural(log.reps, 'rep')}`) : skipped ? 'Passée' : <Planned p={p} />}</span>
+                    <span className="num">
+                      {log ? (log.load || log.right ? `${loadOf(log)} kg × ${repsOf(log)}` : `${repsOf(log)} ${plural(log.reps, 'rep')}`) : skipped ? 'Passée' : <Planned p={p} />}
+                      {log && log.rpe !== undefined ? ` · ${leftText(log.rpe)}` : ''}
+                      {log && gaps.get(p.id) ? <small className="ov-gap"> · +{clock(gaps.get(p.id) as number)}</small> : null}
+                    </span>
                     {log ? <IconCheck size={16} /> : null}
                   </button>
                 </li>
@@ -542,10 +684,16 @@ function Overview({ s, current, onEdit }: { s: SessionLog; current?: number; onE
 
 const Planned = ({ p }: { p: PlannedSet }) => <>{p.max ? 'max de reps' : `${repsText(p.reps, p.repsMax)} ${plural(p.repsMax ?? p.reps, 'rep')}`}</>;
 
-function SessionMenu({ s, step, onClose, onEnd, onAbandon }: { s: SessionLog; step: Step | null; onClose(): void; onEnd(): void; onAbandon(): void }) {
-  const [view, setView] = useState<'main' | 'swap' | 'abandon' | 'now' | 'superset'>('main');
+function SessionMenu({ s, step, start, history, onClose, onEnd, onAbandon }: { s: SessionLog; step: Step | null; start: MenuView; history: SessionLog[]; onClose(): void; onEnd(): void; onAbandon(): void }) {
+  const [view, setView] = useState<MenuView>(start);
+  const [q, setQ] = useState('');
+  const found = useMemo(() => {
+    const f = fold(q.trim());
+    const all = pickable().filter((e) => e.id !== s.plan[step?.ex ?? -1]?.exId);
+    if (!f) return (REPLACEMENTS[s.plan[step?.ex ?? -1]?.exId ?? ''] ?? []).filter((id) => EXERCISES[id]).map((id) => EXERCISES[id]);
+    return all.filter((e) => fold(e.name).includes(f)).slice(0, 30);
+  }, [q, step?.ex, s.plan]);
   const ex = step ? s.plan[step.ex] : null;
-  const alts = ex ? (REPLACEMENTS[ex.exId] ?? []).filter((id) => EXERCISES[id]) : [];
   const name = ex ? EXERCISES[ex.exId]?.name : '';
   const others = step ? pendingExercises(s, step.ex) : [];
   const block = step ? blockOf(s.plan, step.ex) : null;
@@ -553,10 +701,12 @@ function SessionMenu({ s, step, onClose, onEnd, onAbandon }: { s: SessionLog; st
     saveSession(next);
     onClose();
   };
-  const pick = (title: string, hint: string, onPick: (i: number) => void) => (
+  const pick = (title: string, hint: string, onPick: (i: number) => void, extra?: React.ReactNode) => (
     <div className="menu">
       <h3>{title}</h3>
       <p>{hint}</p>
+      {extra}
+      {!others.length ? <p>Plus d'autre exo à faire dans cette séance.</p> : null}
       {others.map((i) => {
         const e = s.plan[i];
         const left = e.sets.filter((x) => !isDone(s, x.id) && !s.skipped.includes(x.id)).length;
@@ -571,19 +721,41 @@ function SessionMenu({ s, step, onClose, onEnd, onAbandon }: { s: SessionLog; st
       })}
     </div>
   );
+  const flip =
+    step && ex?.group && block && block[1] > block[0] ? (
+      <button type="button" onClick={() => run(flipSuperset(s, step.ex, Date.now()))}>
+        <IconSwap size={20} /> Inverser l'ordre du superset
+      </button>
+    ) : null;
   if (view === 'now' && step) {
-    return pick('Quel exo maintenant ?', `Il passe devant. ${name} vient juste après.`, (i) => run(doNow(s, i, Date.now())));
+    return pick('Quel exo maintenant ?', `Il passe devant. ${name} vient juste après.`, (i) => run(doNow(s, i, Date.now())), flip);
   }
   if (view === 'superset' && step) {
-    return pick(`Superset avec ${name}`, 'Vous alternez série par série, sans repos entre les deux.', (i) => run(supersetWith(s, step.ex, i, Date.now())));
+    return pick(
+      `Superset avec ${name}`,
+      'Vous alternez série par série, sans repos entre les deux.',
+      (i) => run(supersetWith(s, step.ex, i, Date.now())),
+      ex?.group ? (
+        <>
+          {flip}
+          <button type="button" onClick={() => run(leaveSuperset(s, step.ex, Date.now()))}>
+            <IconLink size={20} /> Sortir {name} du superset
+          </button>
+        </>
+      ) : null,
+    );
   }
   if (view === 'swap' && step) {
     return (
       <div className="menu">
         <h3>Remplacer {name}</h3>
-        {alts.map((id) => (
-          <button key={id} type="button" onClick={() => { saveSession(replaceExercise(s, step.ex, id, Date.now())); onClose(); }}>
-            {EXERCISES[id].name}
+        <input className="menu-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tape le nom d'un exo" aria-label="Chercher un exercice" autoFocus />
+        {!q.trim() && found.length ? <p>Suggestions</p> : null}
+        {q.trim() && !found.length ? <p>Aucun exo ne s'appelle comme ça.</p> : null}
+        {found.map((e) => (
+          <button key={e.id} type="button" className="menu-ex" onClick={() => { saveSession(replaceExercise(s, step.ex, e.id, Date.now())); onClose(); }}>
+            <span>{e.name}</span>
+            <small className="num">{lastSummary(e.id, history)}</small>
           </button>
         ))}
       </div>
@@ -637,7 +809,7 @@ function SessionMenu({ s, step, onClose, onEnd, onAbandon }: { s: SessionLog; st
           <IconLink size={20} /> Sortir {name} du superset
         </button>
       ) : null}
-      {step && alts.length ? (
+      {step ? (
         <button type="button" onClick={() => setView('swap')}>
           <IconSwap size={20} /> Remplacer {name}
         </button>
